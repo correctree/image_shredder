@@ -1,0 +1,402 @@
+
+<style>
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}
+</style>
+<h2 class="sr-only">メロディーに合わせた累積画像分割アニメーター</h2>
+<div id="app" style="padding:1.5rem 0;font-family:var(--font-sans)"></div>
+<script>
+const MAX_BEATS = 100;
+const SPECIAL_PIECES = 50;
+
+let imgSize = { w: 600, h: 400 };
+let playing = false;
+let reversePlaying = false;
+let beat = 0;
+let bpm = 120;
+let intervalId = null;
+let audioCtx = null;
+let srcCanvas = null;
+let origCanvas = null;
+let dominantColor = '#000000';
+let frames = [];
+
+function displayBeat(b) { return MAX_BEATS - b + 1; }
+
+function makeOffscreen(w, h) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  return c;
+}
+
+function copyCanvas(src) {
+  const dst = makeOffscreen(src.width, src.height);
+  dst.getContext('2d').drawImage(src, 0, 0);
+  return dst;
+}
+
+function getDominantColor(canvas) {
+  const w = canvas.width, h = canvas.height;
+  const ctx = canvas.getContext('2d');
+  const step = Math.max(1, Math.floor(Math.min(w, h) / 80));
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const colorMap = {};
+  for (let y = 0; y < h; y += step) {
+    for (let x = 0; x < w; x += step) {
+      const i = (y * w + x) * 4;
+      if (data[i + 3] < 128) continue;
+      const r = data[i] >> 4, g = data[i+1] >> 4, b = data[i+2] >> 4;
+      const key = (r << 8) | (g << 4) | b;
+      colorMap[key] = (colorMap[key] || 0) + 1;
+    }
+  }
+  let maxCount = 0, dominantKey = 0;
+  for (const key in colorMap) {
+    if (colorMap[key] > maxCount) { maxCount = colorMap[key]; dominantKey = parseInt(key); }
+  }
+  const r = ((dominantKey >> 8) & 0xF) * 17;
+  const g = ((dominantKey >> 4) & 0xF) * 17;
+  const b = (dominantKey & 0xF) * 17;
+  return `rgb(${r},${g},${b})`;
+}
+
+function shuffle(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function generatePieces(w, h, n, allowFlip) {
+  const arr = [];
+  for (let i = 0; i < n; i++) {
+    const pw = Math.random() * (w * 0.28) + w * 0.03;
+    const ph = Math.random() * (h * 0.28) + h * 0.03;
+    const px = Math.random() * (w - pw);
+    const py = Math.random() * (h - ph);
+    const flipV = allowFlip ? Math.random() < 0.5 : false;
+    const flipH = allowFlip ? Math.random() < 0.5 : false;
+    arr.push({ px, py, pw, ph, flipV, flipH });
+  }
+  return arr;
+}
+
+function drawBeatNumber(ctx, w, h, b) {
+  const n = displayBeat(b);
+  const fontSize = Math.floor(Math.min(w, h) * 0.2);
+  ctx.save();
+  ctx.filter = 'none';
+  ctx.font = `bold ${fontSize}px Arial, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillText(String(n), w / 2 + 4, h / 2 + 4);
+  ctx.fillStyle = 'rgba(255,255,255,0.95)';
+  ctx.fillText(String(n), w / 2, h / 2);
+  ctx.restore();
+}
+
+function getRampPieces(b) {
+  const t = (b - 45) / 5;
+  return Math.round(b * (2 + t));
+}
+
+function applyBeat() {
+  const w = imgSize.w, h = imgSize.h;
+  const next = makeOffscreen(w, h);
+  const ctx = next.getContext('2d');
+
+  if (beat === 1) {
+    // 1拍目: 原画そのまま（加工なし）
+    ctx.drawImage(origCanvas, 0, 0);
+  } else {
+    let pieces, base;
+    ctx.fillStyle = dominantColor;
+    ctx.fillRect(0, 0, w, h);
+
+    if (beat === 2) {
+      pieces = generatePieces(w, h, 50, false); base = origCanvas;
+    } else if (beat <= 5) {
+      pieces = generatePieces(w, h, 50, true); base = origCanvas;
+    } else if (beat <= 10) {
+      const all = generatePieces(w, h, SPECIAL_PIECES, true);
+      pieces = shuffle(all).slice(0, Math.round(SPECIAL_PIECES * 0.9)); base = origCanvas;
+    } else if (beat <= 25) {
+      const all = generatePieces(w, h, SPECIAL_PIECES, true);
+      pieces = shuffle(all).slice(0, Math.round(SPECIAL_PIECES * 0.6)); base = origCanvas;
+    } else if (beat <= 45) {
+      pieces = generatePieces(w, h, beat * 2, true); base = origCanvas;
+    } else if (beat <= 50) {
+      pieces = generatePieces(w, h, getRampPieces(beat), true); base = origCanvas;
+    } else if (beat <= 75) {
+      pieces = generatePieces(w, h, beat * 2, true); base = srcCanvas;
+    } else {
+      pieces = generatePieces(w, h, 50, true); base = srcCanvas;
+    }
+
+    for (const p of pieces) {
+      ctx.save();
+      ctx.translate(p.px + p.pw / 2, p.py + p.ph / 2);
+      ctx.scale(p.flipH ? -1 : 1, p.flipV ? -1 : 1);
+      ctx.drawImage(base, p.px, p.py, p.pw, p.ph, -p.pw/2, -p.ph/2, p.pw, p.ph);
+      ctx.restore();
+    }
+  }
+
+  srcCanvas = next;
+  frames.push(copyCanvas(srcCanvas));
+  showFrame(srcCanvas, beat);
+}
+
+function showFrame(canvas, b) {
+  const display = document.getElementById('main-canvas');
+  if (!display) return;
+  display.width = imgSize.w;
+  display.height = imgSize.h;
+  const dctx = display.getContext('2d');
+  dctx.fillStyle = dominantColor;
+  dctx.fillRect(0, 0, imgSize.w, imgSize.h);
+  dctx.drawImage(canvas, 0, 0);
+  drawBeatNumber(dctx, imgSize.w, imgSize.h, b);
+}
+
+function getPiecesCount() {
+  if (beat === 1) return 0;
+  if (beat <= 5) return 50;
+  if (beat <= 10) return Math.round(SPECIAL_PIECES * 0.9);
+  if (beat <= 25) return Math.round(SPECIAL_PIECES * 0.6);
+  if (beat <= 45) return beat * 2;
+  if (beat <= 50) return getRampPieces(beat);
+  if (beat <= 75) return beat * 2;
+  return 50;
+}
+
+function updatePhaseLabel() {
+  const el = document.getElementById('phase-label');
+  const pc = document.getElementById('pieces-count');
+  const bc = document.getElementById('beat-count');
+  if (bc) bc.textContent = beat === 0 ? MAX_BEATS : displayBeat(beat);
+  if (!el) return;
+  if (beat === 0) { el.textContent = '待機中'; el.style.color = 'var(--color-text-tertiary)'; }
+  else if (beat === 1) { el.textContent = '1拍目: 原画（加工なし）'; el.style.color = 'var(--color-text-info)'; }
+  else if (beat === 2) { el.textContent = '1a: 50×100%・反転なし・元画像'; el.style.color = 'var(--color-text-info)'; }
+  else if (beat <= 5) { el.textContent = '1b: 50×100%・反転あり・元画像'; el.style.color = 'var(--color-text-info)'; }
+  else if (beat <= 10) { el.textContent = '1c: 50×90%・反転あり・元画像'; el.style.color = 'var(--color-text-success)'; }
+  else if (beat <= 25) { el.textContent = '1d: 50×60%・反転あり・元画像'; el.style.color = 'var(--color-text-success)'; }
+  else if (beat <= 45) { el.textContent = '1e: beat×2分割・反転あり・元画像'; el.style.color = 'var(--color-text-success)'; }
+  else if (beat <= 50) { el.textContent = '移行: 分割数増加中・元画像'; el.style.color = 'var(--color-text-warning)'; }
+  else if (beat <= 75) { el.textContent = '2a: beat×2分割・反転あり・累積'; el.style.color = 'var(--color-text-warning)'; }
+  else { el.textContent = '2b: 50分割・反転あり・累積'; el.style.color = 'var(--color-text-danger)'; }
+  if (pc) pc.textContent = getPiecesCount();
+}
+
+function playBeep() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    const notes = [261.63,329.63,392.00,440.00,523.25,659.25,783.99];
+    osc.frequency.value = notes[Math.floor(Math.random() * notes.length)];
+    osc.type = 'sine';
+    gain.gain.setValueAtTime(0.18, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.22);
+    osc.start(audioCtx.currentTime); osc.stop(audioCtx.currentTime + 0.28);
+  } catch(e) {}
+}
+
+function stopForward() {
+  playing = false;
+  clearInterval(intervalId);
+  const btn = document.getElementById('play-btn');
+  if (btn) {
+    btn.innerHTML = '<i class="ti ti-player-play" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>再生';
+    btn.style.background = 'var(--color-background-success)';
+    btn.style.color = 'var(--color-text-success)';
+    btn.style.borderColor = 'var(--color-border-success)';
+    btn.disabled = true; btn.style.opacity = '0.5'; btn.style.cursor = 'default';
+  }
+  const rbtn = document.getElementById('reverse-btn');
+  if (rbtn) { rbtn.disabled = false; rbtn.style.opacity = '1'; rbtn.style.cursor = 'pointer'; }
+}
+
+function onBeat() {
+  beat++;
+  applyBeat();
+  playBeep();
+  updatePhaseLabel();
+  if (beat >= MAX_BEATS) stopForward();
+}
+
+function startStop() {
+  if (beat >= MAX_BEATS) return;
+  playing = !playing;
+  const btn = document.getElementById('play-btn');
+  if (playing) {
+    onBeat();
+    const ms = (60 / bpm) * 1000;
+    intervalId = setInterval(onBeat, ms);
+    btn.innerHTML = '<i class="ti ti-player-pause" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>停止';
+    btn.style.background = 'var(--color-background-danger)';
+    btn.style.color = 'var(--color-text-danger)';
+    btn.style.borderColor = 'var(--color-border-danger)';
+  } else {
+    clearInterval(intervalId);
+    btn.innerHTML = '<i class="ti ti-player-play" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>再生';
+    btn.style.background = 'var(--color-background-success)';
+    btn.style.color = 'var(--color-text-success)';
+    btn.style.borderColor = 'var(--color-border-success)';
+  }
+}
+
+let reverseIndex = 0;
+function startReverse() {
+  if (frames.length === 0) return;
+  reversePlaying = !reversePlaying;
+  const rbtn = document.getElementById('reverse-btn');
+  if (reversePlaying) {
+    reverseIndex = frames.length - 1;
+    const ms = (60 / bpm) * 1000;
+    intervalId = setInterval(() => {
+      if (reverseIndex < 0) {
+        reversePlaying = false;
+        clearInterval(intervalId);
+        rbtn.innerHTML = '<i class="ti ti-player-play" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>逆再生';
+        rbtn.style.background = 'var(--color-background-secondary)';
+        rbtn.style.color = 'var(--color-text-secondary)';
+        rbtn.style.borderColor = 'var(--color-border-secondary)';
+        return;
+      }
+      showFrame(frames[reverseIndex], reverseIndex + 1);
+      playBeep();
+      const bc = document.getElementById('beat-count');
+      if (bc) bc.textContent = displayBeat(reverseIndex + 1);
+      reverseIndex--;
+    }, ms);
+    rbtn.innerHTML = '<i class="ti ti-player-pause" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>逆停止';
+    rbtn.style.background = 'var(--color-background-danger)';
+    rbtn.style.color = 'var(--color-text-danger)';
+    rbtn.style.borderColor = 'var(--color-border-danger)';
+  } else {
+    clearInterval(intervalId);
+    rbtn.innerHTML = '<i class="ti ti-player-play" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>逆再生';
+    rbtn.style.background = 'var(--color-background-secondary)';
+    rbtn.style.color = 'var(--color-text-secondary)';
+    rbtn.style.borderColor = 'var(--color-border-secondary)';
+  }
+}
+
+function changeBpm(val) {
+  bpm = parseInt(val);
+  document.getElementById('bpm-val').textContent = bpm;
+  if (playing) { clearInterval(intervalId); intervalId = setInterval(onBeat, (60/bpm)*1000); }
+}
+
+function resetApp() {
+  clearInterval(intervalId);
+  playing = false; reversePlaying = false;
+  srcCanvas = null; origCanvas = null;
+  dominantColor = '#000000';
+  beat = 0; frames = [];
+  render();
+}
+
+function loadFile(file) {
+  if (!file || !file.type.startsWith('image/')) return;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxW = 620;
+      const scale = Math.min(1, maxW / img.naturalWidth);
+      imgSize = { w: Math.round(img.naturalWidth * scale), h: Math.round(img.naturalHeight * scale) };
+      origCanvas = makeOffscreen(imgSize.w, imgSize.h);
+      origCanvas.getContext('2d').drawImage(img, 0, 0, imgSize.w, imgSize.h);
+      dominantColor = getDominantColor(origCanvas);
+      srcCanvas = origCanvas;
+      beat = 0; frames = [];
+      playing = false; reversePlaying = false;
+      renderEditor();
+      setTimeout(() => {
+        const display = document.getElementById('main-canvas');
+        if (display) {
+          display.width = imgSize.w; display.height = imgSize.h;
+          const dctx = display.getContext('2d');
+          dctx.fillStyle = dominantColor;
+          dctx.fillRect(0, 0, imgSize.w, imgSize.h);
+          dctx.drawImage(origCanvas, 0, 0);
+          const ci = document.getElementById('color-indicator');
+          if (ci) ci.style.background = dominantColor;
+        }
+      }, 50);
+    };
+    img.src = e.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+function renderDropzone() {
+  document.getElementById('app').innerHTML = `
+    <div id="dropzone" style="border:1.5px dashed var(--color-border-secondary);border-radius:var(--border-radius-lg);padding:3rem 2rem;text-align:center;cursor:pointer;background:var(--color-background-secondary);color:var(--color-text-secondary);margin-bottom:1rem;transition:background 0.15s;">
+      <i class="ti ti-photo-up" aria-hidden="true" style="font-size:40px;display:block;margin-bottom:12px"></i>
+      <p style="margin:0;font-size:15px">画像をドラッグ&amp;ドロップ、またはクリックして選択</p>
+      <p style="margin:4px 0 0;font-size:13px;color:var(--color-text-tertiary)">PNG / JPG / WebP</p>
+      <input id="img-input" type="file" accept="image/*" style="display:none">
+    </div>`;
+  const dz = document.getElementById('dropzone');
+  const inp = document.getElementById('img-input');
+  dz.addEventListener('click', () => inp.click());
+  dz.addEventListener('dragover', e => { e.preventDefault(); dz.style.background='var(--color-background-info)'; });
+  dz.addEventListener('dragleave', () => { dz.style.background='var(--color-background-secondary)'; });
+  dz.addEventListener('drop', e => { e.preventDefault(); dz.style.background='var(--color-background-secondary)'; loadFile(e.dataTransfer.files[0]); });
+  inp.addEventListener('change', e => loadFile(e.target.files[0]));
+}
+
+function renderEditor() {
+  document.getElementById('app').innerHTML = `
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap">
+      <button id="play-btn" style="padding:8px 20px;font-size:14px;border-radius:var(--border-radius-md);cursor:pointer;background:var(--color-background-success);color:var(--color-text-success);border:0.5px solid var(--color-border-success);font-weight:500;">
+        <i class="ti ti-player-play" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>再生
+      </button>
+      <button id="manual-btn" style="padding:8px 16px;font-size:14px;cursor:pointer;border-radius:var(--border-radius-md)">
+        <i class="ti ti-refresh" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>手動で一拍
+      </button>
+      <button id="reverse-btn" disabled style="padding:8px 16px;font-size:14px;cursor:default;border-radius:var(--border-radius-md);opacity:0.4;background:var(--color-background-secondary);color:var(--color-text-secondary);border:0.5px solid var(--color-border-secondary);">
+        <i class="ti ti-player-play" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>逆再生
+      </button>
+      <label style="font-size:13px;color:var(--color-text-secondary);display:flex;align-items:center;gap:8px">
+        BPM
+        <input id="bpm-slider" type="range" min="40" max="240" step="1" value="${bpm}" style="width:100px">
+        <span id="bpm-val" style="min-width:32px;font-size:13px;font-weight:500">${bpm}</span>
+      </label>
+      <button id="reset-btn" style="padding:8px 14px;font-size:13px;cursor:pointer;border-radius:var(--border-radius-md);margin-left:auto">
+        <i class="ti ti-x" aria-hidden="true" style="margin-right:4px;vertical-align:-2px"></i>画像を変更
+      </button>
+    </div>
+    <div style="display:flex;gap:12px;margin-bottom:10px;font-size:12px;flex-wrap:wrap;align-items:center">
+      <span style="color:var(--color-text-tertiary)"><i class="ti ti-grid-dots" aria-hidden="true" style="vertical-align:-2px;margin-right:4px"></i>分割数: <strong id="pieces-count">50</strong></span>
+      <span style="color:var(--color-text-tertiary)"><i class="ti ti-music" aria-hidden="true" style="vertical-align:-2px;margin-right:4px"></i>残り: <strong id="beat-count">${MAX_BEATS}</strong></span>
+      <span style="color:var(--color-text-tertiary);display:flex;align-items:center;gap:5px">
+        <i class="ti ti-palette" aria-hidden="true" style="vertical-align:-2px"></i>背景色:
+        <span id="color-indicator" style="display:inline-block;width:14px;height:14px;border-radius:3px;border:1px solid var(--color-border-secondary);background:${dominantColor};vertical-align:middle"></span>
+      </span>
+      <span id="phase-label" style="font-weight:500;color:var(--color-text-tertiary)">待機中</span>
+    </div>
+    <div style="border-radius:var(--border-radius-lg);overflow:hidden;border:0.5px solid var(--color-border-tertiary);display:inline-block;max-width:100%">
+      <canvas id="main-canvas" style="display:block;max-width:100%;height:auto"></canvas>
+    </div>`;
+  document.getElementById('play-btn').addEventListener('click', startStop);
+  document.getElementById('manual-btn').addEventListener('click', () => { if (origCanvas && beat < MAX_BEATS) onBeat(); });
+  document.getElementById('reverse-btn').addEventListener('click', startReverse);
+  document.getElementById('bpm-slider').addEventListener('input', e => changeBpm(e.target.value));
+  document.getElementById('reset-btn').addEventListener('click', resetApp);
+  const ci = document.getElementById('color-indicator');
+  if (ci) ci.style.background = dominantColor;
+}
+
+function render() {
+  if (!origCanvas) { renderDropzone(); } else { renderEditor(); }
+}
+
+render();
+</script>
