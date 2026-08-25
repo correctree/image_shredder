@@ -1,6 +1,7 @@
 
 <style>
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}
+#video-preview{border-radius:8px;display:block;max-width:100%}
 </style>
 <h2 class="sr-only">メロディーに合わせた累積画像分割アニメーター</h2>
 <div id="app" style="padding:1.5rem 0;font-family:var(--font-sans)"></div>
@@ -19,6 +20,8 @@ let srcCanvas = null;
 let origCanvas = null;
 let dominantColor = '#000000';
 let frames = [];
+let cameraStream = null;
+let videoEl = null;
 
 function displayBeat(b) { return MAX_BEATS - b + 1; }
 
@@ -101,13 +104,29 @@ function getRampPieces(b) {
   return Math.round(b * (2 + t));
 }
 
+// カメラ映像から現在フレームをキャプチャしてorigCanvasに焼き込む
+function captureFromCamera() {
+  if (!videoEl || !cameraStream) return false;
+  const vw = videoEl.videoWidth || 640;
+  const vh = videoEl.videoHeight || 480;
+  const maxW = 620;
+  const scale = Math.min(1, maxW / vw);
+  imgSize = { w: Math.round(vw * scale), h: Math.round(vh * scale) };
+  origCanvas = makeOffscreen(imgSize.w, imgSize.h);
+  const ctx = origCanvas.getContext('2d');
+  ctx.drawImage(videoEl, 0, 0, imgSize.w, imgSize.h);
+  dominantColor = getDominantColor(origCanvas);
+  srcCanvas = origCanvas;
+  beat = 0; frames = [];
+  return true;
+}
+
 function applyBeat() {
   const w = imgSize.w, h = imgSize.h;
   const next = makeOffscreen(w, h);
   const ctx = next.getContext('2d');
 
   if (beat === 1) {
-    // 1拍目: 原画そのまま（加工なし）
     ctx.drawImage(origCanvas, 0, 0);
   } else {
     let pieces, base;
@@ -179,14 +198,14 @@ function updatePhaseLabel() {
   if (!el) return;
   if (beat === 0) { el.textContent = '待機中'; el.style.color = 'var(--color-text-tertiary)'; }
   else if (beat === 1) { el.textContent = '1拍目: 原画（加工なし）'; el.style.color = 'var(--color-text-info)'; }
-  else if (beat === 2) { el.textContent = '1a: 50×100%・反転なし・元画像'; el.style.color = 'var(--color-text-info)'; }
-  else if (beat <= 5) { el.textContent = '1b: 50×100%・反転あり・元画像'; el.style.color = 'var(--color-text-info)'; }
-  else if (beat <= 10) { el.textContent = '1c: 50×90%・反転あり・元画像'; el.style.color = 'var(--color-text-success)'; }
-  else if (beat <= 25) { el.textContent = '1d: 50×60%・反転あり・元画像'; el.style.color = 'var(--color-text-success)'; }
-  else if (beat <= 45) { el.textContent = '1e: beat×2分割・反転あり・元画像'; el.style.color = 'var(--color-text-success)'; }
-  else if (beat <= 50) { el.textContent = '移行: 分割数増加中・元画像'; el.style.color = 'var(--color-text-warning)'; }
-  else if (beat <= 75) { el.textContent = '2a: beat×2分割・反転あり・累積'; el.style.color = 'var(--color-text-warning)'; }
-  else { el.textContent = '2b: 50分割・反転あり・累積'; el.style.color = 'var(--color-text-danger)'; }
+  else if (beat === 2) { el.textContent = '1a: 50×100%・反転なし'; el.style.color = 'var(--color-text-info)'; }
+  else if (beat <= 5) { el.textContent = '1b: 50×100%・反転あり'; el.style.color = 'var(--color-text-info)'; }
+  else if (beat <= 10) { el.textContent = '1c: 50×90%・反転あり'; el.style.color = 'var(--color-text-success)'; }
+  else if (beat <= 25) { el.textContent = '1d: 50×60%・反転あり'; el.style.color = 'var(--color-text-success)'; }
+  else if (beat <= 45) { el.textContent = '1e: beat×2・反転あり'; el.style.color = 'var(--color-text-success)'; }
+  else if (beat <= 50) { el.textContent = '移行: 分割数増加中'; el.style.color = 'var(--color-text-warning)'; }
+  else if (beat <= 75) { el.textContent = '2a: beat×2・累積'; el.style.color = 'var(--color-text-warning)'; }
+  else { el.textContent = '2b: 50分割・累積'; el.style.color = 'var(--color-text-danger)'; }
   if (pc) pc.textContent = getPiecesCount();
 }
 
@@ -206,8 +225,7 @@ function playBeep() {
 }
 
 function stopForward() {
-  playing = false;
-  clearInterval(intervalId);
+  playing = false; clearInterval(intervalId);
   const btn = document.getElementById('play-btn');
   if (btn) {
     btn.innerHTML = '<i class="ti ti-player-play" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>再生';
@@ -221,10 +239,7 @@ function stopForward() {
 }
 
 function onBeat() {
-  beat++;
-  applyBeat();
-  playBeep();
-  updatePhaseLabel();
+  beat++; applyBeat(); playBeep(); updatePhaseLabel();
   if (beat >= MAX_BEATS) stopForward();
 }
 
@@ -234,8 +249,7 @@ function startStop() {
   const btn = document.getElementById('play-btn');
   if (playing) {
     onBeat();
-    const ms = (60 / bpm) * 1000;
-    intervalId = setInterval(onBeat, ms);
+    intervalId = setInterval(onBeat, (60/bpm)*1000);
     btn.innerHTML = '<i class="ti ti-player-pause" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>停止';
     btn.style.background = 'var(--color-background-danger)';
     btn.style.color = 'var(--color-text-danger)';
@@ -256,11 +270,9 @@ function startReverse() {
   const rbtn = document.getElementById('reverse-btn');
   if (reversePlaying) {
     reverseIndex = frames.length - 1;
-    const ms = (60 / bpm) * 1000;
     intervalId = setInterval(() => {
       if (reverseIndex < 0) {
-        reversePlaying = false;
-        clearInterval(intervalId);
+        reversePlaying = false; clearInterval(intervalId);
         rbtn.innerHTML = '<i class="ti ti-player-play" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>逆再生';
         rbtn.style.background = 'var(--color-background-secondary)';
         rbtn.style.color = 'var(--color-text-secondary)';
@@ -272,7 +284,7 @@ function startReverse() {
       const bc = document.getElementById('beat-count');
       if (bc) bc.textContent = displayBeat(reverseIndex + 1);
       reverseIndex--;
-    }, ms);
+    }, (60/bpm)*1000);
     rbtn.innerHTML = '<i class="ti ti-player-pause" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>逆停止';
     rbtn.style.background = 'var(--color-background-danger)';
     rbtn.style.color = 'var(--color-text-danger)';
@@ -292,12 +304,81 @@ function changeBpm(val) {
   if (playing) { clearInterval(intervalId); intervalId = setInterval(onBeat, (60/bpm)*1000); }
 }
 
+// カメラ起動
+async function startCamera() {
+  try {
+    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false });
+    if (!videoEl) {
+      videoEl = document.createElement('video');
+      videoEl.id = 'video-preview';
+      videoEl.autoplay = true;
+      videoEl.playsInline = true;
+      videoEl.muted = true;
+      videoEl.style.width = '100%';
+      videoEl.style.maxWidth = '620px';
+      videoEl.style.borderRadius = '8px';
+      videoEl.style.display = 'block';
+      videoEl.style.marginBottom = '10px';
+    }
+    videoEl.srcObject = cameraStream;
+    const vbox = document.getElementById('video-box');
+    if (vbox) { vbox.innerHTML = ''; vbox.appendChild(videoEl); }
+    await videoEl.play();
+    document.getElementById('cam-capture-btn').disabled = false;
+    document.getElementById('cam-capture-btn').style.opacity = '1';
+    document.getElementById('cam-capture-btn').style.cursor = 'pointer';
+    document.getElementById('cam-start-btn').textContent = 'カメラ停止';
+    document.getElementById('cam-start-btn').style.background = 'var(--color-background-danger)';
+    document.getElementById('cam-start-btn').style.color = 'var(--color-text-danger)';
+    document.getElementById('cam-start-btn').style.borderColor = 'var(--color-border-danger)';
+  } catch(e) {
+    alert('カメラにアクセスできませんでした: ' + e.message);
+  }
+}
+
+function stopCamera() {
+  if (cameraStream) { cameraStream.getTracks().forEach(t => t.stop()); cameraStream = null; }
+  const vbox = document.getElementById('video-box');
+  if (vbox) vbox.innerHTML = '<p style="font-size:13px;color:var(--color-text-tertiary);margin:0">カメラ停止中</p>';
+  document.getElementById('cam-capture-btn').disabled = true;
+  document.getElementById('cam-capture-btn').style.opacity = '0.4';
+  document.getElementById('cam-capture-btn').style.cursor = 'default';
+  document.getElementById('cam-start-btn').textContent = 'カメラ起動';
+  document.getElementById('cam-start-btn').style.background = 'var(--color-background-secondary)';
+  document.getElementById('cam-start-btn').style.color = 'var(--color-text-secondary)';
+  document.getElementById('cam-start-btn').style.borderColor = 'var(--color-border-secondary)';
+}
+
+function toggleCamera() {
+  if (cameraStream) { stopCamera(); } else { startCamera(); }
+}
+
+function captureAndStart() {
+  if (!captureFromCamera()) return;
+  dominantColor = getDominantColor(origCanvas);
+  // プレビューをmain-canvasに表示
+  renderEditorPanel();
+  setTimeout(() => {
+    const display = document.getElementById('main-canvas');
+    if (display && origCanvas) {
+      display.width = imgSize.w; display.height = imgSize.h;
+      const dctx = display.getContext('2d');
+      dctx.fillStyle = dominantColor;
+      dctx.fillRect(0, 0, imgSize.w, imgSize.h);
+      dctx.drawImage(origCanvas, 0, 0);
+      const ci = document.getElementById('color-indicator');
+      if (ci) ci.style.background = dominantColor;
+    }
+  }, 50);
+}
+
 function resetApp() {
   clearInterval(intervalId);
   playing = false; reversePlaying = false;
   srcCanvas = null; origCanvas = null;
   dominantColor = '#000000';
   beat = 0; frames = [];
+  stopCamera();
   render();
 }
 
@@ -313,17 +394,15 @@ function loadFile(file) {
       origCanvas = makeOffscreen(imgSize.w, imgSize.h);
       origCanvas.getContext('2d').drawImage(img, 0, 0, imgSize.w, imgSize.h);
       dominantColor = getDominantColor(origCanvas);
-      srcCanvas = origCanvas;
-      beat = 0; frames = [];
+      srcCanvas = origCanvas; beat = 0; frames = [];
       playing = false; reversePlaying = false;
-      renderEditor();
+      renderEditorPanel();
       setTimeout(() => {
         const display = document.getElementById('main-canvas');
         if (display) {
           display.width = imgSize.w; display.height = imgSize.h;
           const dctx = display.getContext('2d');
-          dctx.fillStyle = dominantColor;
-          dctx.fillRect(0, 0, imgSize.w, imgSize.h);
+          dctx.fillStyle = dominantColor; dctx.fillRect(0, 0, imgSize.w, imgSize.h);
           dctx.drawImage(origCanvas, 0, 0);
           const ci = document.getElementById('color-indicator');
           if (ci) ci.style.background = dominantColor;
@@ -335,56 +414,88 @@ function loadFile(file) {
   reader.readAsDataURL(file);
 }
 
-function renderDropzone() {
+function render() {
   document.getElementById('app').innerHTML = `
-    <div id="dropzone" style="border:1.5px dashed var(--color-border-secondary);border-radius:var(--border-radius-lg);padding:3rem 2rem;text-align:center;cursor:pointer;background:var(--color-background-secondary);color:var(--color-text-secondary);margin-bottom:1rem;transition:background 0.15s;">
-      <i class="ti ti-photo-up" aria-hidden="true" style="font-size:40px;display:block;margin-bottom:12px"></i>
-      <p style="margin:0;font-size:15px">画像をドラッグ&amp;ドロップ、またはクリックして選択</p>
-      <p style="margin:4px 0 0;font-size:13px;color:var(--color-text-tertiary)">PNG / JPG / WebP</p>
-      <input id="img-input" type="file" accept="image/*" style="display:none">
-    </div>`;
-  const dz = document.getElementById('dropzone');
+    <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:16px">
+      <!-- 左: 入力ソース選択 -->
+      <div style="flex:1;min-width:220px;border:0.5px solid var(--color-border-secondary);border-radius:var(--border-radius-lg);padding:14px;background:var(--color-background-secondary)">
+        <p style="margin:0 0 10px;font-size:13px;font-weight:600;color:var(--color-text-secondary)">
+          <i class="ti ti-photo" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>画像入力
+        </p>
+        <!-- ファイルアップロード -->
+        <div id="dropzone-mini" style="border:1px dashed var(--color-border-secondary);border-radius:var(--border-radius-md);padding:12px;text-align:center;cursor:pointer;margin-bottom:10px;font-size:12px;color:var(--color-text-tertiary)">
+          <i class="ti ti-upload" aria-hidden="true" style="font-size:20px;display:block;margin-bottom:4px"></i>
+          ファイルをドロップ or クリック
+          <input id="img-input" type="file" accept="image/*" style="display:none">
+        </div>
+        <!-- カメラ -->
+        <div style="display:flex;gap:8px;margin-bottom:8px">
+          <button id="cam-start-btn" style="flex:1;padding:6px 10px;font-size:12px;border-radius:var(--border-radius-md);cursor:pointer;background:var(--color-background-secondary);color:var(--color-text-secondary);border:0.5px solid var(--color-border-secondary);">
+            <i class="ti ti-camera" aria-hidden="true" style="margin-right:4px;vertical-align:-2px"></i>カメラ起動
+          </button>
+          <button id="cam-capture-btn" disabled style="flex:1;padding:6px 10px;font-size:12px;border-radius:var(--border-radius-md);cursor:default;opacity:0.4;background:var(--color-background-info);color:var(--color-text-info);border:0.5px solid var(--color-border-info);">
+            <i class="ti ti-camera-check" aria-hidden="true" style="margin-right:4px;vertical-align:-2px"></i>撮影して使う
+          </button>
+        </div>
+        <div id="video-box" style="min-height:40px;display:flex;align-items:center;justify-content:center">
+          <p style="font-size:12px;color:var(--color-text-tertiary);margin:0">カメラ停止中</p>
+        </div>
+      </div>
+
+      <!-- 右: コントロール -->
+      <div style="flex:2;min-width:280px" id="editor-panel">
+        <p style="font-size:13px;color:var(--color-text-tertiary);margin:8px 0">← 画像またはカメラ映像を選択してください</p>
+      </div>
+    </div>
+  `;
+
+  const dz = document.getElementById('dropzone-mini');
   const inp = document.getElementById('img-input');
   dz.addEventListener('click', () => inp.click());
   dz.addEventListener('dragover', e => { e.preventDefault(); dz.style.background='var(--color-background-info)'; });
-  dz.addEventListener('dragleave', () => { dz.style.background='var(--color-background-secondary)'; });
-  dz.addEventListener('drop', e => { e.preventDefault(); dz.style.background='var(--color-background-secondary)'; loadFile(e.dataTransfer.files[0]); });
+  dz.addEventListener('dragleave', () => { dz.style.background=''; });
+  dz.addEventListener('drop', e => { e.preventDefault(); dz.style.background=''; loadFile(e.dataTransfer.files[0]); });
   inp.addEventListener('change', e => loadFile(e.target.files[0]));
+  document.getElementById('cam-start-btn').addEventListener('click', toggleCamera);
+  document.getElementById('cam-capture-btn').addEventListener('click', captureAndStart);
 }
 
-function renderEditor() {
-  document.getElementById('app').innerHTML = `
-    <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap">
-      <button id="play-btn" style="padding:8px 20px;font-size:14px;border-radius:var(--border-radius-md);cursor:pointer;background:var(--color-background-success);color:var(--color-text-success);border:0.5px solid var(--color-border-success);font-weight:500;">
+function renderEditorPanel() {
+  const panel = document.getElementById('editor-panel');
+  if (!panel) return;
+  panel.innerHTML = `
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap">
+      <button id="play-btn" style="padding:8px 18px;font-size:14px;border-radius:var(--border-radius-md);cursor:pointer;background:var(--color-background-success);color:var(--color-text-success);border:0.5px solid var(--color-border-success);font-weight:500;">
         <i class="ti ti-player-play" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>再生
       </button>
-      <button id="manual-btn" style="padding:8px 16px;font-size:14px;cursor:pointer;border-radius:var(--border-radius-md)">
-        <i class="ti ti-refresh" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>手動で一拍
+      <button id="manual-btn" style="padding:8px 12px;font-size:13px;cursor:pointer;border-radius:var(--border-radius-md)">
+        <i class="ti ti-refresh" aria-hidden="true" style="margin-right:4px;vertical-align:-2px"></i>手動一拍
       </button>
-      <button id="reverse-btn" disabled style="padding:8px 16px;font-size:14px;cursor:default;border-radius:var(--border-radius-md);opacity:0.4;background:var(--color-background-secondary);color:var(--color-text-secondary);border:0.5px solid var(--color-border-secondary);">
-        <i class="ti ti-player-play" aria-hidden="true" style="margin-right:6px;vertical-align:-2px"></i>逆再生
+      <button id="reverse-btn" disabled style="padding:8px 12px;font-size:13px;cursor:default;border-radius:var(--border-radius-md);opacity:0.4;background:var(--color-background-secondary);color:var(--color-text-secondary);border:0.5px solid var(--color-border-secondary);">
+        <i class="ti ti-player-play" aria-hidden="true" style="margin-right:4px;vertical-align:-2px"></i>逆再生
       </button>
-      <label style="font-size:13px;color:var(--color-text-secondary);display:flex;align-items:center;gap:8px">
+      <label style="font-size:12px;color:var(--color-text-secondary);display:flex;align-items:center;gap:6px">
         BPM
-        <input id="bpm-slider" type="range" min="40" max="240" step="1" value="${bpm}" style="width:100px">
-        <span id="bpm-val" style="min-width:32px;font-size:13px;font-weight:500">${bpm}</span>
+        <input id="bpm-slider" type="range" min="40" max="240" step="1" value="${bpm}" style="width:80px">
+        <span id="bpm-val" style="min-width:28px;font-size:12px;font-weight:500">${bpm}</span>
       </label>
-      <button id="reset-btn" style="padding:8px 14px;font-size:13px;cursor:pointer;border-radius:var(--border-radius-md);margin-left:auto">
-        <i class="ti ti-x" aria-hidden="true" style="margin-right:4px;vertical-align:-2px"></i>画像を変更
+      <button id="reset-btn" style="padding:8px 10px;font-size:12px;cursor:pointer;border-radius:var(--border-radius-md);margin-left:auto">
+        <i class="ti ti-x" aria-hidden="true" style="margin-right:4px;vertical-align:-2px"></i>リセット
       </button>
     </div>
-    <div style="display:flex;gap:12px;margin-bottom:10px;font-size:12px;flex-wrap:wrap;align-items:center">
-      <span style="color:var(--color-text-tertiary)"><i class="ti ti-grid-dots" aria-hidden="true" style="vertical-align:-2px;margin-right:4px"></i>分割数: <strong id="pieces-count">50</strong></span>
-      <span style="color:var(--color-text-tertiary)"><i class="ti ti-music" aria-hidden="true" style="vertical-align:-2px;margin-right:4px"></i>残り: <strong id="beat-count">${MAX_BEATS}</strong></span>
-      <span style="color:var(--color-text-tertiary);display:flex;align-items:center;gap:5px">
-        <i class="ti ti-palette" aria-hidden="true" style="vertical-align:-2px"></i>背景色:
-        <span id="color-indicator" style="display:inline-block;width:14px;height:14px;border-radius:3px;border:1px solid var(--color-border-secondary);background:${dominantColor};vertical-align:middle"></span>
+    <div style="display:flex;gap:10px;margin-bottom:8px;font-size:11px;flex-wrap:wrap;align-items:center">
+      <span style="color:var(--color-text-tertiary)">分割数: <strong id="pieces-count">50</strong></span>
+      <span style="color:var(--color-text-tertiary)">残り: <strong id="beat-count">${MAX_BEATS}</strong></span>
+      <span style="color:var(--color-text-tertiary);display:flex;align-items:center;gap:4px">
+        背景:
+        <span id="color-indicator" style="display:inline-block;width:12px;height:12px;border-radius:2px;border:1px solid var(--color-border-secondary);background:${dominantColor};vertical-align:middle"></span>
       </span>
       <span id="phase-label" style="font-weight:500;color:var(--color-text-tertiary)">待機中</span>
     </div>
     <div style="border-radius:var(--border-radius-lg);overflow:hidden;border:0.5px solid var(--color-border-tertiary);display:inline-block;max-width:100%">
       <canvas id="main-canvas" style="display:block;max-width:100%;height:auto"></canvas>
     </div>`;
+
   document.getElementById('play-btn').addEventListener('click', startStop);
   document.getElementById('manual-btn').addEventListener('click', () => { if (origCanvas && beat < MAX_BEATS) onBeat(); });
   document.getElementById('reverse-btn').addEventListener('click', startReverse);
@@ -392,10 +503,6 @@ function renderEditor() {
   document.getElementById('reset-btn').addEventListener('click', resetApp);
   const ci = document.getElementById('color-indicator');
   if (ci) ci.style.background = dominantColor;
-}
-
-function render() {
-  if (!origCanvas) { renderDropzone(); } else { renderEditor(); }
 }
 
 render();
